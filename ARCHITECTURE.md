@@ -7,5 +7,8 @@
 ## Дерево файлов
 
 <!-- DF:TREE:START -->
-- (пока нет файлов)
+- `.ai-rules.md` — md
+- `ARCHITECTURE.md` — md
+- `DEVLOG.md` — md
+- `src/modules/game.js` — js
 <!-- DF:TREE:END -->
