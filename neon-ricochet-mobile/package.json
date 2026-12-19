@@ -1,0 +1,27 @@
+{
+  "name": "neon-ricochet-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android-обёртка (Capacitor) для игры «Неоновый Рикошет»",
+  "license": "MIT",
+  "scripts": {
+    "sync:web": "node scripts/sync-web.mjs",
+    "check": "node scripts/check.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "test": "npm run check && npm run smoke",
+    "dev": "npm run sync:web && node scripts/serve.mjs",
+    "serve": "node scripts/serve.mjs",
+    "android:prepare": "node scripts/prepare-android.mjs",
+    "android:sync": "npm run sync:web && npx cap sync android",
+    "android:debug": "npm run android:prepare && npm run android:sync && cd android && ./gradlew assembleDebug",
+    "android:release": "npm run android:prepare && npm run android:sync && cd android && ./gradlew bundleRelease",
+    "android:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}

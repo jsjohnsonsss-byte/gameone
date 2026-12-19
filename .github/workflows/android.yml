@@ -1,0 +1,190 @@
+name: Android
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Собрать подписанный AAB (нужны секреты NEON_*)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "20"
+  JAVA_VERSION: "17"
+
+jobs:
+  # ---------------------------------------------------------------- #
+  #  1. Статические проверки + headless smoke-тест игровой логики      #
+  # ---------------------------------------------------------------- #
+  test:
+    name: Проверки и smoke-тест
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: neon-ricochet-mobile
+    steps:
+      - name: Клонирование
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Установка зависимостей
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: check + smoke
+        run: npm run test
+
+  # ---------------------------------------------------------------- #
+  #  2. Debug APK на каждый push (артефакт для ручной установки)       #
+  # ---------------------------------------------------------------- #
+  debug-apk:
+    name: Debug APK
+    runs-on: ubuntu-latest
+    needs: test
+    defaults:
+      run:
+        working-directory: neon-ricochet-mobile
+    steps:
+      - name: Клонирование
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Зависимости
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Подготовка android/ (cap add + патчи)
+        run: npm run android:prepare
+
+      - name: Кэш Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Копирование www/ и cap sync
+        run: npm run android:sync
+
+      - name: Gradle assembleDebug
+        working-directory: neon-ricochet-mobile/android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Выгрузка APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-ricochet-debug-apk
+          path: neon-ricochet-mobile/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  # ---------------------------------------------------------------- #
+  #  3. Подписанный AAB — только вручную, только с секретами          #
+  # ---------------------------------------------------------------- #
+  release-aab:
+    name: Release AAB
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    defaults:
+      run:
+        working-directory: neon-ricochet-mobile
+    env:
+      NEON_SIGN: "1"
+      NEON_STORE_FILE: ${{ github.workspace }}/neon-ricochet-mobile/release.keystore
+      NEON_STORE_PASSWORD: ${{ secrets.NEON_STORE_PASSWORD }}
+      NEON_KEY_ALIAS: ${{ secrets.NEON_KEY_ALIAS }}
+      NEON_KEY_PASSWORD: ${{ secrets.NEON_KEY_PASSWORD }}
+    steps:
+      - name: Клонирование
+        uses: actions/checkout@v4
+
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Зависимости
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Распаковка keystore
+        working-directory: .
+        run: |
+          set -e
+          if [ -z "${{ secrets.NEON_KEYSTORE_BASE64 }}" ]; then
+            echo "::error::Секрет NEON_KEYSTORE_BASE64 не задан"
+            exit 1
+          fi
+          echo "${{ secrets.NEON_KEYSTORE_BASE64 }}" | base64 -d > neon-ricochet-mobile/release.keystore
+          ls -l neon-ricochet-mobile/release.keystore
+
+      - name: Подготовка android/ (cap add + патчи + signing)
+        run: npm run android:prepare
+
+      - name: Кэш Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Копирование www/ и cap sync
+        run: npm run android:sync
+
+      - name: Gradle bundleRelease
+        working-directory: neon-ricochet-mobile/android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew bundleRelease --no-daemon --stacktrace
+
+      - name: Выгрузка AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-ricochet-release-aab
+          path: neon-ricochet-mobile/android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 90
