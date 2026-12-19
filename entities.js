@@ -412,3 +412,7 @@ window.NeonGame.Entities = (function () {
     Turret: Turret
   };
 })();
+
+/* Маркер готовности модуля — используется в game.js для проверки порядка загрузки */
+window.NeonGame.modules = window.NeonGame.modules || {};
+window.NeonGame.modules.entities = '1.0';
