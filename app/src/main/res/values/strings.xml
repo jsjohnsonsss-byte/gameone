@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">DualForge AI</string>
+    <string name="countdown">3</string>
+    <string name="control_lost">Управление потеряно</string>
+</resources>
