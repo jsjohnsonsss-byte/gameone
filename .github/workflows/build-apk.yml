@@ -1,5 +1,5 @@
 # DF: workflow: build-apk.yml — сборка APK через Gradle (Android Studio 2023.3+)
-# Использует Gradle Wrapper, кэширует зависимости, собирает release APK
+# Gradle Wrapper создаётся автоматически, если его нет в репозитории
 
 name: Build DualForge AI APK
 
@@ -8,6 +8,10 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -17,31 +21,41 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
-      - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+          gradle-version: '8.9'
+
+      - name: Ensure Gradle wrapper
+        run: |
+          set -euo pipefail
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+          chmod +x gradlew
+          ./gradlew --version
 
       - name: Build release APK
         run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
+          set -euo pipefail
+          ./gradlew assembleRelease --stacktrace --no-daemon
 
-      - name: Rename APK
+      - name: Collect APK
         run: |
-          mv app/build/outputs/apk/release/app-release-unsigned.apk dualforge-ai-release.apk || \
-          mv app/build/outputs/apk/release/app-release.apk dualforge-ai-release.apk || \
-          echo "APK not found — check build logs"
+          set -euo pipefail
+          APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' -type f 2>/dev/null | head -n 1)"
+          if [ -z "$APK_PATH" ]; then
+            echo "APK не найден в app/build/outputs/apk/release" >&2
+            find . -name '*.apk' -type f -print 2>/dev/null
+            exit 1
+          fi
+          cp "$APK_PATH" dualforge-ai-release.apk
+          ls -l dualforge-ai-release.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
