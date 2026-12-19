@@ -1,0 +1,15 @@
+{
+  "appId": "com.example.neonricochet",
+  "appName": "Неоновый Рикошет",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": true,
+    "backgroundColor": "#05060b"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
