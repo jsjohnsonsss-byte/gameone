@@ -10,7 +10,9 @@
 - ARCHITECTURE.md
 - DEVLOG.md
 - README.md
+- audio.js
 - entities.js
+- game.js
 - index.html
 ```
 <!-- FORGE-TREE:END -->
