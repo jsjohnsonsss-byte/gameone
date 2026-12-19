@@ -1,0 +1,51 @@
+# DF: workflow: build-apk.yml — сборка APK через Gradle (Android Studio 2023.3+)
+# Использует Gradle Wrapper, кэширует зависимости, собирает release APK
+
+name: Build DualForge AI APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Rename APK
+        run: |
+          mv app/build/outputs/apk/release/app-release-unsigned.apk dualforge-ai-release.apk || \
+          mv app/build/outputs/apk/release/app-release.apk dualforge-ai-release.apk || \
+          echo "APK not found — check build logs"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dualforge-apk
+          path: dualforge-ai-release.apk
+          retention-days: 7
