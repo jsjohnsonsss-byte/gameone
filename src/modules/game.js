@@ -1,351 +1,185 @@
-/**
- * DualForge AI — Mobile Space Arcade
- * Core Game Loop & State Management
- * ES Module — 294 lines
- */
+// DF: module: game.js — main loop, state, screens, localStorage, navigation
+// Основной модуль: состояние, цикл, навигация, рендеринг, управление
+import * as Canvas from './canvas.js';
+import * as Input from './input.js';
+import * as Ship from './ship.js';
+import * as BlackHole from './blackhole.js';
+import * as Meteor from './meteor.js';
+import * as UI from './ui.js';
 
-import { InputHandler } from './input.js';
-import { Ship } from './ship.js';
-import { BlackHole } from './blackHole.js';
-import { Meteor } from './meteor.js';
-import { Crystal } from './crystal.js';
-import { Particle } from './particle.js';
-import { HUD } from './hud.js';
-import { ScreenManager } from './screenManager.js';
-import { Storage } from './storage.js';
+const STORAGE_KEY_LOST = 'df_lost_total';
+const STORAGE_KEY_BEST = 'df_best_time';
 
-const GAME_CONFIG = {
-  fps: 60,
-  maxMeteors: 7,
-  maxParticles: 120,
-  meteorSpawnRateBase: 1.5, // seconds
-  difficultyGrowth: 0.02, // per second
-  gravityStrength: 1200,
-  safeDistanceFactor: 1.5,
-  starCount: 40,
-  starSpeed: 0.15,
+const GAME = {
+  state: 'MENU', // MENU | PLAYING | PAUSED | GAMEOVER
+  heroNum: 1,
+  lostTotal: parseInt(localStorage.getItem(STORAGE_KEY_LOST) || '0', 10),
+  bestTime: parseFloat(localStorage.getItem(STORAGE_KEY_BEST) || '0') || 0,
+  runStartTime: 0,
+  runElapsed: 0,
+  gravityFactor: 1.0,
+  gravityGrowth: 0.02, // +2% в секунду
+  meteorSpawnRate: 1.0, // множитель
+  pauseResumeAt: 0,
+  pauseCountdown: 3,
+  controlLostUntil: 0,
+  touchId: null,
+  joystickActive: false,
 };
 
-export class Game {
-  constructor(canvas) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d', { alpha: false });
-    this.width = canvas.width;
-    this.height = canvas.height;
+function saveData() {
+  localStorage.setItem(STORAGE_KEY_LOST, String(GAME.lostTotal));
+  localStorage.setItem(STORAGE_KEY_BEST, String(GAME.bestTime));
+}
 
-    this.input = new InputHandler(this.width, this.height);
-    this.ship = new Ship(this.width / 2, this.height - 200);
-    this.blackHole = new BlackHole(this.width / 2, this.height / 2, 60);
-    this.meteors = [];
-    this.crystals = [];
-    this.particles = [];
-    this.stars = [];
+function startRun() {
+  GAME.heroNum = GAME.lostTotal + 1;
+  GAME.runStartTime = performance.now();
+  GAME.runElapsed = 0;
+  GAME.gravityFactor = 1.0;
+  GAME.meteorSpawnRate = 1.0;
+  GAME.controlLostUntil = 0;
+  GAME.pauseResumeAt = 0;
+  GAME.pauseCountdown = 0;
+  GAME.touchId = null;
+  GAME.joystickActive = false;
+  Ship.reset();
+  BlackHole.reset();
+  Meteor.reset();
+  UI.showGame();
+  GAME.state = 'PLAYING';
+}
 
-    this.hud = new HUD(this.width, this.height);
-    this.screenManager = new ScreenManager(this.width, this.height);
-
-    this.storage = new Storage();
-    this.loadSettings();
-
-    this.lastTime = 0;
-    this.gameTime = 0;
-    this.difficulty = 1;
-    this.score = 0;
-    this.highScore = this.storage.getHighScore();
-    this.isPlaying = false;
-    this.isPaused = false;
-    this.isGameOver = false;
-    this.spawnTimer = 0;
-    this.starTimer = 0;
-
-    this.resize();
-    window.addEventListener('resize', () => this.resize());
-
-    this.initStars();
+function endRun() {
+  const elapsed = (performance.now() - GAME.runStartTime) / 1000;
+  if (elapsed > GAME.bestTime) {
+    GAME.bestTime = elapsed;
   }
+  GAME.lostTotal += 1;
+  saveData();
+  UI.showGameOver(GAME.heroNum, elapsed, GAME.lostTotal, GAME.bestTime);
+  GAME.state = 'GAMEOVER';
+}
 
-  resize() {
-    const rect = this.canvas.parentElement.getBoundingClientRect();
-    this.canvas.width = rect.width;
-    this.canvas.height = rect.height;
-    this.width = this.canvas.width;
-    this.height = this.canvas.height;
-
-    this.input.resize(this.width, this.height);
-    this.hud.resize(this.width, this.height);
-    this.screenManager.resize(this.width, this.height);
-
-    if (this.ship) {
-      this.ship.x = this.width / 2;
-      this.ship.y = this.height - 200;
+function update(dt, t) {
+  if (GAME.state === 'PLAYING') {
+    GAME.runElapsed += dt;
+    GAME.gravityFactor += GAME.gravityGrowth * dt;
+    GAME.meteorSpawnRate += 0.05 * dt;
+    BlackHole.update(dt, t);
+    Meteor.update(dt, t, GAME.gravityFactor, GAME.meteorSpawnRate);
+    Ship.update(dt, t, GAME.gravityFactor, GAME.controlLostUntil > t);
+    if (Ship.checkBlackHoleCollision()) {
+      endRun();
+      return;
     }
-    if (this.blackHole) {
-      this.blackHole.x = this.width / 2;
-      this.blackHole.y = this.height / 2;
+    if (Ship.checkMeteorCollision()) {
+      GAME.controlLostUntil = t + 1.5;
+      UI.showControlLost(1.5);
     }
-
-    this.initStars();
-  }
-
-  initStars() {
-    this.stars = [];
-    for (let i = 0; i < GAME_CONFIG.starCount; i++) {
-      this.stars.push({
-        x: Math.random() * this.width,
-        y: Math.random() * this.height,
-        size: Math.random() * 1.5 + 0.5,
-        speed: Math.random() * 0.2 + 0.1
-      });
+  } else if (GAME.state === 'PAUSED') {
+    if (GAME.pauseResumeAt > 0 && t >= GAME.pauseResumeAt) {
+      GAME.pauseResumeAt = 0;
+      GAME.state = 'PLAYING';
+      UI.hideCountdown();
     }
-  }
-
-  loadSettings() {
-    const settings = this.storage.getSettings();
-    this.soundEnabled = settings.sound;
-    this.vibrationEnabled = settings.vibration;
-    this.showTutorial = !settings.tutorialShown;
-  }
-
-  start() {
-    this.score = 0;
-    this.gameTime = 0;
-    this.difficulty = 1;
-    this.meteors = [];
-    this.crystals = [];
-    this.particles = [];
-    this.ship.reset(this.width / 2, this.height - 200);
-    this.isPlaying = true;
-    this.isGameOver = false;
-    this.lastTime = performance.now();
-
-    this.screenManager.showScreen('game');
-    this.hud.showHUD();
-
-    if (this.showTutorial) {
-      this.screenManager.showTutorial();
-      this.storage.setTutorialShown();
-      this.showTutorial = false;
-    }
-
-    this.scheduleNextCrystal();
-  }
-
-  scheduleNextCrystal() {
-    if (this.crystals.length === 0) {
-      const x = Math.random() * (this.width - 100) + 50;
-      const y = 50;
-      this.crystals.push(new Crystal(x, y));
-    }
-  }
-
-  spawnMeteor() {
-    const minSafeDist = 120;
-    const safeZones = [
-      { x: this.ship.x - 100, y: this.ship.y - 100, r: minSafeDist },
-      { x: this.blackHole.x, y: this.blackHole.y, r: this.blackHole.eventHorizonRadius * 1.5 }
-    ];
-
-    let x, y, valid = false;
-    let attempts = 0;
-
-    while (!valid && attempts < 50) {
-      x = Math.random() * (this.width - 80) + 40;
-      y = -50;
-
-      valid = true;
-      for (const zone of safeZones) {
-        const dx = x - zone.x;
-        const dy = y - zone.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        if (dist < zone.r) {
-          valid = false;
-          break;
-        }
-      }
-      attempts++;
-    }
-
-    if (valid) {
-      this.meteors.push(new Meteor(x, y, this.difficulty));
-    }
-  }
-
-  update(dt) {
-    this.gameTime += dt;
-    this.difficulty = 1 + this.gameTime * GAME_CONFIG.difficultyGrowth;
-
-    this.ship.update(dt, this.input, this.blackHole, GAME_CONFIG.gravityStrength);
-    this.blackHole.update(dt);
-
-    // Stars
-    this.stars.forEach(star => {
-      star.y += star.speed * (1 + this.ship.velocity.magnitude * 0.1);
-      if (star.y > this.height) {
-        star.y = 0;
-        star.x = Math.random() * this.width;
-      }
-    });
-
-    // Particles
-    this.particles = this.particles.filter(p => p.life > 0);
-    this.particles.forEach(p => p.update(dt));
-
-    // Meteors
-    this.spawnTimer += dt;
-    const currentSpawnRate = Math.max(0.4, GAME_CONFIG.meteorSpawnRateBase / this.difficulty);
-    if (this.spawnTimer > currentSpawnRate && this.meteors.length < GAME_CONFIG.maxMeteors) {
-      this.spawnMeteor();
-      this.spawnTimer = 0;
-    }
-
-    this.meteors = this.meteors.filter(m => m.y < this.height + 50);
-    this.meteors.forEach(m => m.update(dt, this.blackHole, GAME_CONFIG.gravityStrength));
-
-    // Crystals
-    this.crystals = this.crystals.filter(c => c.y < this.height + 50 && !c.collected);
-    this.crystals.forEach(c => c.update(dt));
-
-    // Collision detection
-    this.checkCollisions();
-
-    // Screen shake
-    if (this.ship.shakeTimer > 0) {
-      this.ship.shakeTimer -= dt;
-    }
-  }
-
-  checkCollisions() {
-    // Ship vs Crystals
-    for (let i = this.crystals.length - 1; i >= 0; i--) {
-      const c = this.crystals[i];
-      if (c.collected) continue;
-
-      const dx = this.ship.x - c.x;
-      const dy = this.ship.y - c.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-
-      if (dist < this.ship.radius + c.radius) {
-        c.collected = true;
-        this.score += 10;
-        this.createExplosion(c.x, c.y, 6, '#00ffff');
-        if (this.vibrationEnabled) this.vibrate(20);
-      }
-    }
-
-    // Ship vs Meteors
-    for (const m of this.meteors) {
-      const dx = this.ship.x - m.x;
-      const dy = this.ship.y - m.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-
-      if (dist < this.ship.radius + m.radius) {
-        this.gameOver();
-        if (this.vibrationEnabled) this.vibrate(100);
-        break;
-      }
-    }
-
-    // Ship vs Black Hole
-    const dx = this.ship.x - this.blackHole.x;
-    const dy = this.ship.y - this.blackHole.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-
-    if (dist < this.blackHole.eventHorizonRadius) {
-      this.gameOver();
-      if (this.vibrationEnabled) this.vibrate(100);
-    }
-  }
-
-  createExplosion(x, y, count, color) {
-    for (let i = 0; i < count; i++) {
-      this.particles.push(new Particle(x, y, color));
-    }
-  }
-
-  vibrate(duration) {
-    if (navigator.vibrate) {
-      navigator.vibrate(duration);
-    }
-  }
-
-  gameOver() {
-    this.isPlaying = false;
-    this.isGameOver = true;
-
-    if (this.score > this.highScore) {
-      this.highScore = this.score;
-      this.storage.setHighScore(this.highScore);
-    }
-
-    this.screenManager.showResult(this.score, this.highScore);
-    this.hud.hideHUD();
-  }
-
-  pause() {
-    this.isPlaying = false;
-    this.isPaused = true;
-    this.screenManager.showPause();
-    this.hud.hideHUD();
-  }
-
-  resume() {
-    this.isPlaying = true;
-    this.isPaused = false;
-    this.lastTime = performance.now();
-    this.screenManager.showCountdown(() => {
-      this.screenManager.showScreen('game');
-      this.hud.showHUD();
-    });
-  }
-
-  draw() {
-    this.ctx.fillStyle = '#000000';
-    this.ctx.fillRect(0, 0, this.width, this.height);
-
-    // Stars
-    this.ctx.fillStyle = '#ffffff';
-    this.stars.forEach(star => {
-      this.ctx.globalAlpha = Math.random() * 0.5 + 0.3;
-      this.ctx.beginPath();
-      this.ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
-      this.ctx.fill();
-    });
-    this.ctx.globalAlpha = 1;
-
-    // Black hole
-    this.blackHole.draw(this.ctx);
-
-    // Meteors
-    this.meteors.forEach(m => m.draw(this.ctx));
-
-    // Crystals
-    this.crystals.forEach(c => c.draw(this.ctx));
-
-    // Ship
-    this.ship.draw(this.ctx);
-
-    // Particles
-    this.particles.forEach(p => p.draw(this.ctx));
-
-    // HUD
-    this.hud.draw(this.ctx, this.score, this.highScore);
-
-    // Screens
-    this.screenManager.draw(this.ctx);
-  }
-
-  loop() {
-    if (!this.isPlaying && !this.isPaused) return;
-
-    const now = performance.now();
-    const dt = (now - this.lastTime) / 1000;
-    this.lastTime = now;
-
-    if (this.isPlaying) {
-      this.update(dt);
-    }
-
-    this.draw();
-    requestAnimationFrame(() => this.loop());
   }
 }
+
+function handleInput(e) {
+  if (GAME.state !== 'PLAYING') return;
+  const rect = Canvas.getCanvasRect();
+  const touches = e.changedTouches || [e];
+  for (let i = 0; i < touches.length; i++) {
+    const touch = touches[i];
+    const id = touch.identifier;
+    const x = touch.clientX - rect.left;
+    const y = touch.clientY - rect.top;
+    const btnRect = UI.getPauseButtonRect();
+    if (x >= btnRect.x && x <= btnRect.x + btnRect.w && y >= btnRect.y && y <= btnRect.y + btnRect.h) {
+      continue;
+    }
+    if (e.type === 'touchstart' || e.type === 'mousedown') {
+      if (GAME.touchId === null) {
+        GAME.touchId = id;
+        GAME.joystickActive = true;
+        Input.setJoystick(x, y);
+      }
+    } else if (e.type === 'touchmove' || e.type === 'mousemove') {
+      if (GAME.touchId === id && GAME.joystickActive) {
+        Input.setJoystick(x, y);
+      }
+    } else if (e.type === 'touchend' || e.type === 'touchcancel' || e.type === 'mouseup') {
+      if (GAME.touchId === id) {
+        GAME.touchId = null;
+        GAME.joystickActive = false;
+        Input.resetJoystick();
+      }
+    }
+  }
+}
+
+function togglePause() {
+  if (GAME.state === 'PLAYING') {
+    GAME.state = 'PAUSED';
+    GAME.pauseResumeAt = performance.now() + 3000;
+    UI.showCountdown(3);
+  } else if (GAME.state === 'PAUSED') {
+    GAME.pauseResumeAt = performance.now() + 3000;
+    UI.showCountdown(3);
+  }
+}
+
+export function init() {
+  Canvas.init();
+  Input.init();
+  Ship.init();
+  BlackHole.init();
+  Meteor.init();
+  UI.init();
+  UI.showMenu(GAME.lostTotal, GAME.bestTime);
+  saveData();
+  window.addEventListener('resize', () => Canvas.resize());
+  window.addEventListener('orientationchange', () => {
+    setTimeout(() => Canvas.resize(), 100);
+  });
+  Canvas.getCanvas().addEventListener('touchstart', handleInput, { passive: false });
+  Canvas.getCanvas().addEventListener('touchmove', handleInput, { passive: false });
+  Canvas.getCanvas().addEventListener('touchend', handleInput, { passive: false });
+  Canvas.getCanvas().addEventListener('touchcancel', handleInput, { passive: false });
+  Canvas.getCanvas().addEventListener('mousedown', handleInput);
+  Canvas.getCanvas().addEventListener('mousemove', handleInput);
+  Canvas.getCanvas().addEventListener('mouseup', handleInput);
+  UI.getPauseButton().addEventListener('click', togglePause);
+  UI.getStartButton().addEventListener('click', () => {
+    startRun();
+  });
+  UI.getRestartButton().addEventListener('click', () => {
+    startRun();
+  });
+  UI.getMenuButton().addEventListener('click', () => {
+    UI.showMenu(GAME.lostTotal, GAME.bestTime);
+    GAME.state = 'MENU';
+  });
+  window.addEventListener('visibilitychange', () => {
+    if (document.hidden && GAME.state === 'PLAYING') {
+      togglePause();
+    }
+  });
+}
+
+export function loop(t) {
+  const dt = Math.min((t - (loop.lastT || t)) / 1000, 0.05);
+  loop.lastT = t;
+  update(dt, t);
+  Canvas.clear();
+  BlackHole.draw();
+  Meteor.draw();
+  Ship.draw();
+  Input.draw();
+  UI.draw();
+  requestAnimationFrame(loop);
+}
+
+loop.lastT = 0;
+requestAnimationFrame(loop);
