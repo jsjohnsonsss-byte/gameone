@@ -8,6 +8,7 @@
 
 <!-- DF:TREE:START -->
 - `.ai-rules.md` — md
+- `.github/workflows/build-apk.yml` — yml
 - `ARCHITECTURE.md` — md
 - `BUILD.md` — md
 - `DEVLOG.md` — md
