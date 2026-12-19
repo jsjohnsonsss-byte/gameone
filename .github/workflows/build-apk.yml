@@ -1,5 +1,6 @@
 # DF: workflow: build-apk.yml — сборка APK через Gradle Wrapper (создаётся динамически)
-# Генерирует обёртку, если её нет, собирает release APK, устойчиво ищет файл
+# Принимает лицензии Android SDK, гарантированно создаёт gradlew, собирает release APK,
+# сохраняет лог сборки и устойчиво ищет файл APK
 
 name: Build DualForge AI APK
 
@@ -8,6 +9,11 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+env:
+  GRADLE_VERSION: 8.9
+  ANDROID_COMPILE_SDK: 34
 
 jobs:
   build:
@@ -22,27 +28,70 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=${ANDROID_HOME:-<empty>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<empty>}"
+          echo "sdkmanager=${SDKMANAGER:-<not found>}"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            yes | "$SDKMANAGER" "platform-tools" > /dev/null 2>&1 || true
+            yes | "$SDKMANAGER" "platforms;android-${ANDROID_COMPILE_SDK}" > /dev/null 2>&1 || true
+            yes | "$SDKMANAGER" "build-tools;${ANDROID_COMPILE_SDK}.0.0" > /dev/null 2>&1 || true
+          fi
+
       - name: Generate Gradle Wrapper (if missing)
         run: |
+          set -e
           if [ ! -f gradlew ]; then
-            gradle wrapper --gradle-version 8.9
-            chmod +x gradlew
+            if command -v gradle > /dev/null 2>&1; then
+              gradle wrapper --gradle-version "$GRADLE_VERSION" --distribution-type bin
+            else
+              curl -fsSL -o /tmp/gradle.zip "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+              unzip -q /tmp/gradle.zip -d /tmp
+              "/tmp/gradle-${GRADLE_VERSION}/bin/gradle" wrapper --gradle-version "$GRADLE_VERSION" --distribution-type bin
+            fi
           fi
+          chmod +x gradlew
+          ./gradlew --version
 
       - name: Build release APK
         run: |
-          ./gradlew assembleRelease --stacktrace
+          set -o pipefail
+          ./gradlew assembleRelease --stacktrace --no-daemon 2>&1 | tee gradle-build.log
+
+      - name: Upload Gradle build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log
+          path: gradle-build.log
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Locate and rename APK
         id: locate
         run: |
-          APK_PATH=$(find app/build/outputs/apk -name "*.apk" -type f | head -n1)
+          APK_PATH="$(find app/build/outputs -name '*.apk' -type f 2>/dev/null | head -n1 || true)"
           if [ -z "$APK_PATH" ]; then
-            echo "APK not found — check build logs"
+            APK_PATH="$(find . -path '*/build/outputs/*' -name '*.apk' -type f 2>/dev/null | head -n1 || true)"
+          fi
+          if [ -z "$APK_PATH" ]; then
+            echo "APK not found — смотри артефакт gradle-build-log"
             exit 1
           fi
+          echo "Found APK: $APK_PATH"
           cp "$APK_PATH" dualforge-ai-release.apk
-          echo "path=dualforge-ai-release.apk" >> $GITHUB_OUTPUT
+          echo "path=dualforge-ai-release.apk" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -50,3 +99,4 @@ jobs:
           name: dualforge-apk
           path: ${{ steps.locate.outputs.path }}
           retention-days: 7
+          if-no-files-found: error
