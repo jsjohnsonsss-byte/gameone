@@ -1,5 +1,5 @@
-# DF: workflow: build-apk.yml — сборка APK через Gradle (Android Studio 2023.3+)
-# Gradle Wrapper создаётся автоматически, если его нет в репозитории
+# DF: workflow: build-apk.yml — сборка APK через Gradle Wrapper (создаётся динамически)
+# Генерирует обёртку, если её нет, собирает release APK, устойчиво ищет файл
 
 name: Build DualForge AI APK
 
@@ -8,10 +8,6 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
-  workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   build:
@@ -24,42 +20,33 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: 17
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Ensure Gradle wrapper
+      - name: Generate Gradle Wrapper (if missing)
         run: |
-          set -euo pipefail
           if [ ! -f gradlew ]; then
-            gradle wrapper --gradle-version 8.9 --distribution-type bin
+            gradle wrapper --gradle-version 8.9
+            chmod +x gradlew
           fi
-          chmod +x gradlew
-          ./gradlew --version
 
       - name: Build release APK
         run: |
-          set -euo pipefail
-          ./gradlew assembleRelease --stacktrace --no-daemon
+          ./gradlew assembleRelease --stacktrace
 
-      - name: Collect APK
+      - name: Locate and rename APK
+        id: locate
         run: |
-          set -euo pipefail
-          APK_PATH="$(find app/build/outputs/apk/release -name '*.apk' -type f 2>/dev/null | head -n 1)"
+          APK_PATH=$(find app/build/outputs/apk -name "*.apk" -type f | head -n1)
           if [ -z "$APK_PATH" ]; then
-            echo "APK не найден в app/build/outputs/apk/release" >&2
-            find . -name '*.apk' -type f -print 2>/dev/null
+            echo "APK not found — check build logs"
             exit 1
           fi
           cp "$APK_PATH" dualforge-ai-release.apk
-          ls -l dualforge-ai-release.apk
+          echo "path=dualforge-ai-release.apk" >> $GITHUB_OUTPUT
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: dualforge-apk
-          path: dualforge-ai-release.apk
+          path: ${{ steps.locate.outputs.path }}
           retention-days: 7
