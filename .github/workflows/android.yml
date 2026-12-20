@@ -30,7 +30,6 @@ jobs:
   test:
     name: Проверки и smoke-тест
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     defaults:
       run:
         working-directory: neon-ricochet-mobile
@@ -43,11 +42,12 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Версии инструментов
+      - name: Диагностика окружения
         run: |
           node -v
           npm -v
-          echo "cwd: $(pwd)"
+          pwd
+          ls -la
 
       - name: Установка зависимостей
         run: |
@@ -57,26 +57,19 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Статические проверки
+      - name: check + smoke
         run: |
           set -o pipefail
-          npm run check 2>&1 | tee check.log
+          npm run test 2>&1 | tee test-log.txt
 
-      - name: Smoke-тест движка
-        run: |
-          set -o pipefail
-          npm run smoke 2>&1 | tee smoke.log
-
-      - name: Логи проверок
-        if: always()
+      - name: Лог теста (при падении)
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: test-logs
-          path: |
-            neon-ricochet-mobile/check.log
-            neon-ricochet-mobile/smoke.log
-          if-no-files-found: ignore
-          retention-days: 7
+          name: test-log
+          path: neon-ricochet-mobile/test-log.txt
+          if-no-files-found: warn
+          retention-days: 14
 
   # ---------------------------------------------------------------- #
   #  2. Debug APK на каждый push (артефакт для ручной установки)       #
@@ -99,13 +92,27 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      # Экшен android-actions/setup-android больше не нужен:
+      # на ubuntu-latest Android SDK уже установлен и настроен.
+      - name: Проверка Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<не задан>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<не задан>}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK не найден на раннере — образ изменился, нужен setup-android"
+            exit 1
+          fi
+          echo "SDK: $SDK"
+          ls "$SDK"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --list_installed || true
 
       - name: Зависимости
         run: |
@@ -166,13 +173,22 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Проверка Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK не найден на раннере"
+            exit 1
+          fi
+          echo "SDK: $SDK"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --list_installed || true
 
       - name: Зависимости
         run: |
