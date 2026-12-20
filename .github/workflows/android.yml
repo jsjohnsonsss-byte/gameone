@@ -22,9 +22,6 @@ concurrency:
 env:
   NODE_VERSION: "22"
   JAVA_VERSION: "17"
-  # compileSdk / targetSdk, которые ожидает Capacitor 6
-  ANDROID_PLATFORM: "34"
-  ANDROID_BUILD_TOOLS: "34.0.0"
 
 jobs:
   # ---------------------------------------------------------------- #
@@ -46,12 +43,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Версии инструментов
-        run: |
-          node -v
-          npm -v
-          echo "cwd: $(pwd)"
-
       - name: Установка зависимостей
         run: |
           if [ -f package-lock.json ]; then
@@ -60,29 +51,22 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Статические проверки
+      - name: check + smoke
         run: |
           set -o pipefail
-          npm run check 2>&1 | tee check.log
+          npm run test 2>&1 | tee test-log.txt
 
-      - name: Smoke-тест движка
-        run: |
-          set -o pipefail
-          npm run smoke 2>&1 | tee smoke.log
-
-      - name: Логи проверок
-        if: always()
+      - name: Лог теста (при падении)
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: test-logs
-          path: |
-            neon-ricochet-mobile/check.log
-            neon-ricochet-mobile/smoke.log
-          if-no-files-found: ignore
-          retention-days: 7
+          name: test-log
+          path: neon-ricochet-mobile/test-log.txt
+          if-no-files-found: warn
+          retention-days: 14
 
   # ---------------------------------------------------------------- #
-  #  2. Debug APK на каждый push (артефакт для ручной установки)       #
+  #  2. Debug APK на каждый push                                       #
   # ---------------------------------------------------------------- #
   debug-apk:
     name: Debug APK
@@ -101,68 +85,24 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      # setup-android@v3 удалён: он на Node 20, форсится на Node 24 и падает.
-      # На ubuntu-latest Android SDK уже предустановлен — используем его напрямую.
-      - name: Android SDK (предустановлен на runner)
-        run: |
-          set -euo pipefail
-
-          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK" ]; then
-            echo "::error::Android SDK не найден ни в ANDROID_SDK_ROOT, ни в ANDROID_HOME, ни в /usr/local/lib/android/sdk"
-            exit 1
-          fi
-
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$SDK"     >> "$GITHUB_ENV"
-          echo "SDK: $SDK"
-
-          # Лицензии кладём файлами — без интерактивного sdkmanager --licenses
-          LIC="$SDK/licenses"
-          if [ ! -w "$SDK" ]; then
-            sudo mkdir -p "$LIC"
-            sudo chown -R "$(id -u):$(id -g)" "$LIC"
-          fi
-          mkdir -p "$LIC"
-          printf '%s\n' \
-            24333f8a63b6825ea9c5514f83c2829b004d1fee \
-            8933bad161af4178b1185d1a37fbf41ea5269c55 \
-            d56f5187479451eabf01fb78af6dfcb131a6481e > "$LIC/android-sdk-license"
-          printf '%s\n' 84831b9409646a918e30573bab4c9c91346d8abd > "$LIC/android-sdk-preview-license"
-
-          echo "--- platforms ---"
-          ls "$SDK/platforms" 2>/dev/null || echo "(пусто)"
-          echo "--- build-tools ---"
-          ls "$SDK/build-tools" 2>/dev/null || echo "(пусто)"
-
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDKMANAGER" ]; then
-            NEED=""
-            [ -d "$SDK/platforms/android-$ANDROID_PLATFORM" ] || NEED="$NEED platforms;android-$ANDROID_PLATFORM"
-            [ -d "$SDK/build-tools/$ANDROID_BUILD_TOOLS" ] || NEED="$NEED build-tools;$ANDROID_BUILD_TOOLS"
-            [ -d "$SDK/platform-tools" ] || NEED="$NEED platform-tools"
-
-            if [ -n "$NEED" ]; then
-              echo "Доустанавливаю:$NEED"
-              yes | "$SDKMANAGER" $NEED > /dev/null
-            else
-              echo "Все нужные пакеты уже установлены"
-            fi
-          else
-            echo "::warning::sdkmanager не найден — AGP доставит SDK-компоненты сам (лицензии приняты)"
-          fi
-
       - name: JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Версии инструментов
+      # Android SDK уже предустановлен на ubuntu-latest.
+      # android-actions/setup-android больше не используем.
+      - name: Проверка Android SDK
         run: |
-          java -version
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          echo "JAVA_HOME=$JAVA_HOME"
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK не найден на раннере"
+            exit 1
+          fi
+          echo "SDK: $SDK"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
       - name: Зависимости
         run: |
@@ -172,14 +112,45 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
+      - name: Диагностика проекта
+        run: |
+          node -v
+          npm -v
+          echo "--- scripts ---"
+          node -e "console.log(JSON.stringify(require('./package.json').scripts, null, 2))"
+          echo "--- capacitor deps ---"
+          node -e "const p=require('./package.json');const d={...p.dependencies,...p.devDependencies};console.log(Object.keys(d).filter(k=>k.startsWith('@capacitor/')).map(k=>k+'@'+d[k]).join('\n')||'(нет)')"
+          echo "--- webDir ---"
+          ls -la www 2>/dev/null || echo "(www отсутствует)"
+
+      # ГЛАВНОЕ ИСПРАВЛЕНИЕ: наполняем www/ ДО cap add.
+      # Без этого `cap add android` падает: "Could not find the web assets directory".
+      - name: Веб-ассеты в www/ (до cap add)
+        run: |
+          set -euo pipefail
+          if [ -f scripts/sync-web.mjs ]; then
+            node scripts/sync-web.mjs
+          elif node -e "process.exit(require('./package.json').scripts['build:web']?0:1)"; then
+            npm run build:web
+          elif node -e "process.exit(require('./package.json').scripts['web:build']?0:1)"; then
+            npm run web:build
+          else
+            echo "::warning::Скрипт сборки www/ не найден — если cap add упадёт, причина здесь"
+          fi
+          ls -la www 2>/dev/null || echo "(www всё ещё отсутствует)"
+
       - name: Подготовка android/ (cap add + патчи)
-        run: npm run android:prepare
+        run: |
+          set -o pipefail
+          npm run android:prepare 2>&1 | tee prepare.log
 
       - name: Кэш Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Копирование www/ и cap sync
-        run: npm run android:sync
+        run: |
+          set -o pipefail
+          npm run android:sync 2>&1 | tee sync.log
 
       - name: Gradle assembleDebug
         working-directory: neon-ricochet-mobile/android
@@ -188,14 +159,17 @@ jobs:
           chmod +x ./gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee gradle-debug.log
 
-      - name: Логи Gradle при падении
+      - name: Логи при падении
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gradle-debug-log
-          path: neon-ricochet-mobile/android/gradle-debug.log
-          if-no-files-found: ignore
-          retention-days: 7
+          name: android-debug-logs
+          path: |
+            neon-ricochet-mobile/prepare.log
+            neon-ricochet-mobile/sync.log
+            neon-ricochet-mobile/android/gradle-debug.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Выгрузка APK
         uses: actions/upload-artifact@v4
@@ -232,65 +206,22 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      - name: Android SDK (предустановлен на runner)
-        run: |
-          set -euo pipefail
-
-          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK" ]; then
-            echo "::error::Android SDK не найден ни в ANDROID_SDK_ROOT, ни в ANDROID_HOME, ни в /usr/local/lib/android/sdk"
-            exit 1
-          fi
-
-          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$SDK"     >> "$GITHUB_ENV"
-          echo "SDK: $SDK"
-
-          LIC="$SDK/licenses"
-          if [ ! -w "$SDK" ]; then
-            sudo mkdir -p "$LIC"
-            sudo chown -R "$(id -u):$(id -g)" "$LIC"
-          fi
-          mkdir -p "$LIC"
-          printf '%s\n' \
-            24333f8a63b6825ea9c5514f83c2829b004d1fee \
-            8933bad161af4178b1185d1a37fbf41ea5269c55 \
-            d56f5187479451eabf01fb78af6dfcb131a6481e > "$LIC/android-sdk-license"
-          printf '%s\n' 84831b9409646a918e30573bab4c9c91346d8abd > "$LIC/android-sdk-preview-license"
-
-          echo "--- platforms ---"
-          ls "$SDK/platforms" 2>/dev/null || echo "(пусто)"
-          echo "--- build-tools ---"
-          ls "$SDK/build-tools" 2>/dev/null || echo "(пусто)"
-
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDKMANAGER" ]; then
-            NEED=""
-            [ -d "$SDK/platforms/android-$ANDROID_PLATFORM" ] || NEED="$NEED platforms;android-$ANDROID_PLATFORM"
-            [ -d "$SDK/build-tools/$ANDROID_BUILD_TOOLS" ] || NEED="$NEED build-tools;$ANDROID_BUILD_TOOLS"
-            [ -d "$SDK/platform-tools" ] || NEED="$NEED platform-tools"
-
-            if [ -n "$NEED" ]; then
-              echo "Доустанавливаю:$NEED"
-              yes | "$SDKMANAGER" $NEED > /dev/null
-            else
-              echo "Все нужные пакеты уже установлены"
-            fi
-          else
-            echo "::warning::sdkmanager не найден — AGP доставит SDK-компоненты сам (лицензии приняты)"
-          fi
-
       - name: JDK ${{ env.JAVA_VERSION }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
-      - name: Версии инструментов
+      - name: Проверка Android SDK
         run: |
-          java -version
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          echo "JAVA_HOME=$JAVA_HOME"
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "::error::Android SDK не найден на раннере"
+            exit 1
+          fi
+          echo "SDK: $SDK"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
       - name: Зависимости
         run: |
@@ -311,14 +242,32 @@ jobs:
           echo "${{ secrets.NEON_KEYSTORE_BASE64 }}" | base64 -d > neon-ricochet-mobile/release.keystore
           ls -l neon-ricochet-mobile/release.keystore
 
+      - name: Веб-ассеты в www/ (до cap add)
+        run: |
+          set -euo pipefail
+          if [ -f scripts/sync-web.mjs ]; then
+            node scripts/sync-web.mjs
+          elif node -e "process.exit(require('./package.json').scripts['build:web']?0:1)"; then
+            npm run build:web
+          elif node -e "process.exit(require('./package.json').scripts['web:build']?0:1)"; then
+            npm run web:build
+          else
+            echo "::warning::Скрипт сборки www/ не найден"
+          fi
+          ls -la www 2>/dev/null || echo "(www отсутствует)"
+
       - name: Подготовка android/ (cap add + патчи + signing)
-        run: npm run android:prepare
+        run: |
+          set -o pipefail
+          npm run android:prepare 2>&1 | tee prepare.log
 
       - name: Кэш Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Копирование www/ и cap sync
-        run: npm run android:sync
+        run: |
+          set -o pipefail
+          npm run android:sync 2>&1 | tee sync.log
 
       - name: Gradle bundleRelease
         working-directory: neon-ricochet-mobile/android
@@ -327,14 +276,17 @@ jobs:
           chmod +x ./gradlew
           ./gradlew bundleRelease --no-daemon --stacktrace 2>&1 | tee gradle-release.log
 
-      - name: Логи Gradle при падении
+      - name: Логи при падении
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: gradle-release-log
-          path: neon-ricochet-mobile/android/gradle-release.log
-          if-no-files-found: ignore
-          retention-days: 7
+          name: android-release-logs
+          path: |
+            neon-ricochet-mobile/prepare.log
+            neon-ricochet-mobile/sync.log
+            neon-ricochet-mobile/android/gradle-release.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Выгрузка AAB
         uses: actions/upload-artifact@v4
