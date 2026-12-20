@@ -9,6 +9,8 @@
     "check": "node scripts/check.mjs",
     "smoke": "node scripts/smoke.mjs",
     "test": "npm run check && npm run smoke",
+    "test:check": "node scripts/check.mjs",
+    "test:smoke": "node scripts/smoke.mjs",
     "dev": "npm run sync:web && node scripts/serve.mjs",
     "serve": "node scripts/serve.mjs",
     "android:prepare": "node scripts/prepare-android.mjs",

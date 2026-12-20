@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "20"
+  NODE_VERSION: "22"
   JAVA_VERSION: "17"
 
 jobs:
@@ -30,17 +30,24 @@ jobs:
   test:
     name: Проверки и smoke-тест
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: neon-ricochet-mobile
     steps:
       - name: Клонирование
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
+
+      - name: Версии инструментов
+        run: |
+          node -v
+          npm -v
+          echo "cwd: $(pwd)"
 
       - name: Установка зависимостей
         run: |
@@ -50,8 +57,26 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: check + smoke
-        run: npm run test
+      - name: Статические проверки
+        run: |
+          set -o pipefail
+          npm run check 2>&1 | tee check.log
+
+      - name: Smoke-тест движка
+        run: |
+          set -o pipefail
+          npm run smoke 2>&1 | tee smoke.log
+
+      - name: Логи проверок
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            neon-ricochet-mobile/check.log
+            neon-ricochet-mobile/smoke.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # ---------------------------------------------------------------- #
   #  2. Debug APK на каждый push (артефакт для ручной установки)       #
@@ -59,16 +84,17 @@ jobs:
   debug-apk:
     name: Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: test
     defaults:
       run:
         working-directory: neon-ricochet-mobile
     steps:
       - name: Клонирование
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
 
@@ -118,6 +144,7 @@ jobs:
   release-aab:
     name: Release AAB
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     needs: test
     if: github.event_name == 'workflow_dispatch' && inputs.release
     defaults:
@@ -131,10 +158,10 @@ jobs:
       NEON_KEY_PASSWORD: ${{ secrets.NEON_KEY_PASSWORD }}
     steps:
       - name: Клонирование
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
 
